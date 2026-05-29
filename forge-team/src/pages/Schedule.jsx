@@ -5,6 +5,15 @@ import { useAuth } from '../context/AuthContext'
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const CONTENT_TYPES = ['Long-form Video', 'Short / Reel', 'Podcast', 'Blog Post', 'Social Post', 'Live Stream', 'Other']
 
+// Get the Monday of the current week as YYYY-MM-DD
+function getCurrentWeekOf() {
+  const now = new Date()
+  const day = now.getDay() // 0=Sun, 1=Mon...
+  const diff = now.getDate() - day + (day === 0 ? -6 : 1)
+  const monday = new Date(now.setDate(diff))
+  return monday.toISOString().split('T')[0]
+}
+
 export default function Schedule() {
   const { canEdit, profile } = useAuth()
   const [schedule, setSchedule] = useState([])
@@ -13,6 +22,8 @@ export default function Schedule() {
   const [showAddForm, setShowAddForm] = useState(false)
   const [form, setForm] = useState({ day_of_week: 'Monday', content_type: 'Long-form Video', title: '', notes: '' })
   const [saving, setSaving] = useState(false)
+
+  const weekOf = getCurrentWeekOf()
 
   useEffect(() => {
     fetchSchedule()
@@ -29,9 +40,19 @@ export default function Schedule() {
   async function fetchSchedule() {
     const { data } = await supabase
       .from('weekly_schedule')
-      .select('*, schedule_items(*, profiles(display_name))')
+      .select(`
+        *,
+        schedule_items(*, profiles(display_name))
+      `)
       .order('sort_order', { ascending: true })
-    setSchedule(data || [])
+
+    // Filter schedule_items to only current week
+    const withCurrentWeek = (data || []).map(item => ({
+      ...item,
+      schedule_items: (item.schedule_items || []).filter(si => si.week_of === weekOf)
+    }))
+
+    setSchedule(withCurrentWeek)
     setLoading(false)
   }
 
@@ -56,14 +77,23 @@ export default function Schedule() {
   }
 
   async function toggleItem(item) {
-    const alreadyDone = item.completed_by === profile.id
-    await supabase.from('schedule_items').upsert({
-      id: item.id || undefined,
-      schedule_id: item.schedule_id,
-      completed: !item.completed,
-      completed_by: alreadyDone ? null : profile.id,
-      completed_at: alreadyDone ? null : new Date().toISOString()
-    })
+    if (item.id) {
+      // Existing record for this week -- toggle it
+      await supabase.from('schedule_items').update({
+        completed: !item.completed,
+        completed_by: item.completed ? null : profile.id,
+        completed_at: item.completed ? null : new Date().toISOString()
+      }).eq('id', item.id)
+    } else {
+      // No record for this week yet -- create one
+      await supabase.from('schedule_items').insert({
+        schedule_id: item.schedule_id,
+        week_of: weekOf,
+        completed: true,
+        completed_by: profile.id,
+        completed_at: new Date().toISOString()
+      })
+    }
   }
 
   async function handleUpdateNotes(id, notes) {
@@ -78,12 +108,15 @@ export default function Schedule() {
     return acc
   }, {})
 
+  // Format week label e.g. "Week of June 2"
+  const weekLabel = new Date(weekOf + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
+
   return (
     <div className="page">
       <div className="page-header">
         <div>
           <h1>Weekly Schedule</h1>
-          <p className="page-desc">Upload and content calendar for the team</p>
+          <p className="page-desc">Week of {weekLabel} -- resets every Monday</p>
         </div>
         {canEdit && (
           <button className="btn-primary" onClick={() => setShowAddForm(!showAddForm)}>
